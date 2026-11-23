@@ -1,0 +1,42 @@
+name: nodo-tecnologia
+
+x-mysql-env: &mysql-env
+  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Define MYSQL_ROOT_PASSWORD in .env}
+  MYSQL_USER: ${MYSQL_USER:-nodo}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Define MYSQL_PASSWORD in .env}
+
+x-mysql: &mysql
+  image: mysql:8.4
+  healthcheck:
+    test:
+      - CMD-SHELL
+      - 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1" >/dev/null'
+    interval: 5s
+    timeout: 4s
+    start_period: 30s
+    retries: 24
+
+services:
+  mysql:
+    <<: *mysql
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-nodo}
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+  mysql-test:
+    <<: *mysql
+    profiles: [test]
+    environment:
+      <<: *mysql-env
+      MYSQL_DATABASE: nodo_test
+    ports:
+      - "127.0.0.1:${MYSQL_TEST_PORT:-3308}:3306"
+    tmpfs:
+      - /var/lib/mysql
+
+volumes:
+  mysql-data:
