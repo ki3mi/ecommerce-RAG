@@ -136,6 +136,30 @@ def test_la_recuperacion_prioriza_similitud_y_respeta_filtros():
     db_run(scenario())
 
 
+def test_solo_se_devuelven_los_productos_citados_en_la_respuesta():
+    from app.models import Category, Product
+
+    rows = [
+        (Product(sku="SKU-105", name="Atlas 14"), Category(name="Laptops"), 0.9),
+        (Product(sku="SKU-201", name="Pulse ANC"), Category(name="Audífonos"), 0.8),
+        (Product(sku="SKU-301", name="Táctil T68"), Category(name="Periféricos"), 0.7),
+    ]
+
+    reply = "Te recomiendo la **Laptop Atlas 14** (SKU-105) y el teclado SKU-301."
+    cited = rag.cited_products(reply, rows)
+    # Se conserva el orden de similitud, no el orden del texto.
+    assert [product.sku for product, _, _ in cited] == ["SKU-105", "SKU-301"]
+
+    # SKU parcial no cuenta: «SKU-10» no debe coincidir con «SKU-105».
+    assert rag.cited_products("Tenemos el SKU-10 y más.", rows) == []
+
+    # Sin citas → sin tarjetas.
+    assert rag.cited_products("No tenemos nada disponible por ahora.", rows) == []
+
+    # Minúsculas también cuentan.
+    assert len(rag.cited_products("Mira el sku-201", rows)) == 1
+
+
 # --- Endpoint POST /api/chat -------------------------------------------------
 
 
@@ -170,10 +194,11 @@ def test_el_chat_de_la_tienda_recupera_productos_y_contesta(app):
     assert set(body) == {"reply", "products"}
     assert body["reply"].strip()
     assert isinstance(body["products"], list)
-    assert body["products"], "la consulta de laptop debería recuperar candidatos"
     for product in body["products"]:
         assert set(product) >= {"id", "name", "sku", "slug", "priceCents", "stock"}
         assert product["priceCents"] <= 250_000
+        # Solo se devuelven productos citados por el modelo en su respuesta.
+        assert product["sku"].lower() in body["reply"].lower()
 
     follow_up = http.post(
         "/api/chat",

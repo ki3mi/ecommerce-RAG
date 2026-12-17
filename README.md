@@ -55,7 +55,7 @@ Para servir el cliente compilado y la API desde un mismo origen, ejecuta `npm ru
 
 El chat de atención al cliente de la tienda es un asistente con recuperación aumentada (RAG):
 
-- **Endpoint** `POST /api/chat` con `{message, history?}`. Responde `{reply, products[]}` con un texto generado por `qwen3:1.7b` y hasta 5 productos recuperados del catálogo (tarjetas enlazadas a la ficha).
+- **Endpoint** `POST /api/chat` con `{message, history?}`. Responde `{reply, products[]}` con un texto generado por `qwen3:1.7b` (Markdown básico: negrita, cursiva, código y listas) y **solo los productos citados por el asistente en su respuesta** (identificados por SKU, máximo 5), presentados como tarjetas enlazadas a la ficha.
 - **Recuperación híbrida**: similitud de coseno con pgvector sobre los embeddings de `bge-m3` (índice HNSW en `product_embeddings`) más filtros SQL extraídos del mensaje en español: precio máximo/mínimo («menos de S/ 2500»), categoría (tolerante a singular/plural), SKU exacto y disponibilidad. Si un filtro no deja candidatos, se repite la búsqueda sin filtro.
 - **Precios y stock siempre actuales**: el documento indexado no incluye precio ni existencias; se leen de PostgreSQL en cada consulta para no responder con datos obsoletos.
 - **Historial en el cliente**: el frontend envía los últimos 5 turnos; el servidor los recorta y acorta (500 caracteres por mensaje) antes de armar el prompt. No se guarda nada en la base.

@@ -16,7 +16,8 @@ export type ChatReply =
   | { kind: 'low-stock'; products: ChatInventory[] }
   | { kind: 'product-stats'; product: (ChatProduct & { unitsSold: number }) | null };
 
-/** Respuesta del chat con recuperación semántica (RAG). */
+/** Respuesta del chat con recuperación semántica (RAG). `products` solo
+ *  incluye los productos citados por el asistente en `reply` (por SKU). */
 export type ChatAnswer = { reply: string; products: ChatProduct[] };
 
 /** Turno de historial enviado al endpoint RAG (máx. 5 en el servidor). */

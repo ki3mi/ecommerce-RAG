@@ -141,7 +141,7 @@ Origin: http://127.0.0.1:5173
 
 `message` admite 1 a 1000 caracteres; `history` es opcional (máx. 20 turnos enviados, el servidor conserva los últimos 5 y trunca cada contenido a 500 caracteres). No hay `conversationId`: el historial vive en el cliente.
 
-Respuesta (`ChatAnswer`):
+Respuesta (`ChatAnswer`; `products` incluye **solo los productos cuyo SKU aparece en `reply`**, en orden de similitud — el modelo debe citar el SKU de cada producto que recomienda):
 
 ```json
 {

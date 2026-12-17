@@ -72,6 +72,15 @@
   overflow-wrap: anywhere;
 }
 .chat-bubble p + p { margin-top: 4px; }
+.chat-bubble ul { margin: 6px 0 2px; padding-left: 1.25rem; }
+.chat-bubble li + li { margin-top: 2px; }
+.chat-bubble code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #ece9f7;
+  font-size: .86em;
+}
+.chat-bubble--sent code { background: #ffffff40; }
 .chat-bubble--received {
   align-self: flex-start;
   border: 1px solid var(--line);

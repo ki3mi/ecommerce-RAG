@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } f
 import { Link } from 'react-router-dom';
 import type { ChatAnswer, ChatProduct, ChatReply, ChatTurn, ChatView } from '@nodo/shared/chat';
 import { api, errorMessage, money } from './api.js';
+import { ChatText } from './markdown.js';
 import { ProductImage } from './ui.js';
 import './chat.css';
 
@@ -320,7 +321,7 @@ export function ChatWidget({ audience }: { audience: Audience }) {
                 <p className="chat-bubble chat-bubble--sent">{prompt}</p>
                 {answer && (
                   <div className="chat-bubble chat-bubble--received">
-                    <p>{answer.reply}</p>
+                    <ChatText text={answer.reply} />
                     {answer.products.length > 0 && (
                       <div className="chat-rag-products">
                         {answer.products.map((product) => (
