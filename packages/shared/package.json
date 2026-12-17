@@ -1,0 +1,10 @@
+{
+  "name": "@nodo/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contracts": "./contracts.ts",
+    "./chat": "./chat.ts"
+  }
+}

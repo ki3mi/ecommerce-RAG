@@ -1,46 +1,66 @@
 # Nodo Tecnología
 
-Tienda de demostración en español con precios en soles. Incluye portada, catálogo filtrable, fichas técnicas, carrito persistente y un panel administrativo para gestionar productos, categorías e inventario. El dashboard consulta MySQL para calcular las existencias, los productos agotados y los carritos activos.
+Tienda de demostración en español con precios en soles. Incluye portada, catálogo filtrable, fichas técnicas, carrito persistente y un panel administrativo para gestionar productos, categorías e inventario. El dashboard consulta PostgreSQL para calcular las existencias, los productos agotados y los carritos activos.
+
+## Estructura
+
+Monorepo con npm workspaces:
+
+```text
+apps/
+  api/        FastAPI (Python) — API por capas: routes → services → repositories → models
+  web/        React + Vite — tienda y panel administrativo
+packages/
+  shared/     @nodo/shared — contratos TypeScript compartidos (tipos de la API)
+```
 
 ## Arranque local
 
-Se necesita Node.js 24 y Docker Desktop con Compose. Ejecuta los comandos desde la raíz del proyecto.
+Se necesita Node.js 24, Python 3.12+ y PostgreSQL 16+ accesible en `127.0.0.1:5432`. Ejecuta los comandos desde la raíz del proyecto.
 
-1. Para una instalación nueva, copia `.env.example` a `.env` y asigna valores a `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` y `ADMIN_PASSWORD`. Usa una contraseña administrativa de al menos 12 caracteres. `ADMIN_EMAIL` define el correo inicial.
-2. Instala las dependencias, inicia MySQL y prepara el esquema.
+1. Para una instalación nueva, copia `.env.example` a `.env` y asigna `POSTGRES_PASSWORD` y una `ADMIN_PASSWORD` de al menos 12 caracteres. `ADMIN_EMAIL` define el correo inicial.
+2. Prepara el entorno de Python y las dependencias de Node:
 
    ```powershell
-   npm ci
-   docker compose up -d --wait mysql
+   cd apps/api
+   python -m venv .venv
+   .venv/Scripts/pip install -r requirements.txt
+   cd ../..
+   npm install
+   ```
+
+3. Crea el esquema y los datos iniciales (la base `POSTGRES_DB` debe existir):
+
+   ```powershell
    npm run db:migrate
    npm run db:seed
    npm run admin:create
    ```
 
-3. Ejecuta `npm run dev` y abre [la tienda](http://127.0.0.1:5173). La API escucha en el puerto 3001 y Vite reenvía `/api`. Abre [Administración](http://127.0.0.1:5173/admin) con el correo y la contraseña configurados en `.env`.
+4. Ejecuta `npm run dev` y abre [la tienda](http://127.0.0.1:5173). La API escucha en el puerto 3001 y Vite reenvía `/api`. Abre [Administración](http://127.0.0.1:5173/admin) con el correo y la contraseña configurados en `.env`.
 
-Para servir el cliente compilado y la API desde el mismo origen, ejecuta `npm run build` y `npm start`. Abre [la tienda compilada](http://127.0.0.1:3001). `WEB_PORT`, `API_PORT` y `MYSQL_PORT` permiten cambiar los puertos locales. El servicio MySQL publica su puerto únicamente en `127.0.0.1` y conserva los datos en el volumen `mysql-data` de Compose.
+Para servir el cliente compilado y la API desde un mismo origen, ejecuta `npm run build` y `npm start`. Abre [la tienda compilada](http://127.0.0.1:3001): FastAPI sirve `apps/web/dist` con enrutamiento SPA. `WEB_PORT` y `API_PORT` permiten cambiar los puertos locales.
 
 ## Gestión de la tienda
 
-- **Productos** permite editar precio, inventario, imagen y características. La imagen admite una URL HTTPS o un archivo en `public/images` referenciado como `/images/archivo.jpg`. El estado archivado retira la ficha del catálogo público y conserva su ID.
+- **Productos** permite editar precio, inventario, imagen y características. La imagen admite una URL HTTPS o un archivo en `apps/web/public/images` referenciado como `/images/archivo.jpg`. El estado archivado retira la ficha del catálogo público y conserva su ID.
 - **Categorías** permite crear, renombrar y eliminar categorías vacías.
-- **Resumen** muestra inventario de productos publicados por categoría, stock bajo de 1 a 5 unidades y productos agotados. Un carrito cuenta como activo cuando contiene artículos y se modificó en los últimos 30 días.
-- **Carrito** toma el precio y el stock actuales de MySQL. El subtotal suma las líneas con stock suficiente y el comprador puede ajustar o quitar las demás líneas.
+- **Resumen** muestra inventario de productos publicados por categoría, stock bajo de 1 a 5 unidades y productos agotados. Un carrito cuenta como activo cuando contiene artículos y su cookie sigue vigente (30 días).
+- **Carrito** toma el precio y el stock actuales de PostgreSQL. El subtotal suma las líneas con stock suficiente y el comprador puede ajustar o quitar las demás líneas.
 
 ## Chats de demostración
 
-La tienda tiene un chat de atención al cliente con el ranking de ventas simuladas y recomendaciones del catálogo. El asistente del panel muestra un resumen de ventas, el ranking, los productos con menos stock y las estadísticas de un producto. Ambos siguen un guion fijo y consultan MySQL al avanzar cada turno.
+La tienda tiene un chat de atención al cliente con el ranking de ventas simuladas y recomendaciones del catálogo. El asistente del panel muestra un resumen de ventas, el ranking, los productos con menos stock y las estadísticas de un producto. Ambos siguen un guion fijo y consultan PostgreSQL al avanzar cada turno.
 
 Al enviar un mensaje aparece la frase del guion correspondiente. Al seguir un enlace del chat se conserva la conversación. En móvil, vuelve a abrir el chat desde su botón para retomarla. **Cerrar chat** reinicia el guion.
 
-En una base local existente, ejecuta `npm run db:migrate` y `npm run db:seed` para cargar el ranking de demostración. El stock y el precio que muestran los chats corresponden al catálogo actual.
+`npm run db:seed` es idempotente: recarga el catálogo y el ranking de demostración sin duplicar datos.
 
 ## API y catálogo para RAG
 
 | Ruta | Uso |
 | --- | --- |
-| `GET /api/health` | Comprueba la conexión con MySQL. |
+| `GET /api/health` | Comprueba la conexión con PostgreSQL. |
 | `GET /api/products` | Lista productos. Admite `q`, `sku`, `category`, `minPriceCents`, `maxPriceCents`, `available`, `featured`, `sort`, `page` y `pageSize`. |
 | `GET /api/products/:slug` | Devuelve la ficha y las existencias actuales. |
 | `GET /api/categories` | Lista categorías y productos publicados por categoría. |
@@ -52,24 +72,36 @@ En una base local existente, ejecuta `npm run db:migrate` y `npm run db:seed` pa
 | `GET /api/admin/chat/demo` | Consulta `sales-summary`, `top-sellers`, `low-stock` y `product-stats` con sesión administrativa. |
 | `/api/admin` | Sesión, productos, categorías y dashboard. |
 
-Los precios de la API se expresan como enteros en céntimos de PEN. El módulo `server/catalog.ts` centraliza la búsqueda estructurada y devuelve IDs estables, SKU, categoría, marca, descripción y atributos técnicos. Por ejemplo, `GET /api/products?sku=SKU-105&available=true&maxPriceCents=250000` devuelve la laptop de demostración si está disponible dentro del presupuesto. Ese módulo es el punto de partida para el recuperador descrito en [agent.md](./agent.md).
+Los precios de la API se expresan como enteros en céntimos de PEN. `apps/api/app/repositories/catalog.py` centraliza la búsqueda estructurada y devuelve IDs estables, SKU, categoría, marca, descripción y atributos técnicos. Por ejemplo, `GET /api/products?sku=SKU-105&available=true&maxPriceCents=250000` devuelve la laptop de demostración si está disponible dentro del presupuesto. Ese módulo es el punto de partida para el recuperador descrito en [agent.md](./agent.md).
 
 Las escrituras HTTP requieren el encabezado `Origin` del sitio. Si se configura `PUBLIC_ORIGIN`, su origen se usa para validar las escrituras y el esquema HTTPS activa cookies seguras. Las claves y contraseñas locales se configuran en `.env`.
+
+## Arquitectura del backend
+
+`apps/api/app` está organizado por capas:
+
+- `api/` — rutas FastAPI, middlewares (origen, límite de cuerpo, caché y cabeceras) y traducción de excepciones a `{error:{code,message}}`.
+- `services/` — reglas de negocio y conversión a los contratos de respuesta.
+- `repositories/` — consultas SQLAlchemy asíncronas sobre PostgreSQL.
+- `models/` — entidades SQLAlchemy (migraciones en `alembic/`).
+- `schemas/` — contratos Pydantic idénticos al JSON que ya consume el frontend.
 
 ## Pruebas
 
 ```powershell
-docker compose --profile test up -d --wait mysql-test
 npm test
-docker compose --profile test stop mysql-test
 npm run build
 ```
 
-Las pruebas usan la base `nodo_test` en el puerto `MYSQL_TEST_PORT`, separado del puerto de la tienda. El servicio de pruebas usa almacenamiento temporal. La suite comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa y métricas de inventario.
+La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa, límite de intentos de acceso y métricas de los chats.
+
+## Migración de datos
+
+El esquema se crea desde cero con Alembic (`npm run db:migrate`); no hay migración desde la versión anterior en MySQL. Si el contenedor antiguo de MySQL todavía existe, detenlo y elimínalo con `docker rm -f` y borra su volumen cuando ya no lo necesites.
 
 ## Imágenes de demostración
 
-La portada y las ocho fotos se generaron con la herramienta integrada ImageGen y se guardaron como JPEG locales en `public/images`. Los nombres y las fichas del catálogo son datos de demostración.
+La portada y las ocho fotos se generaron con la herramienta integrada ImageGen y se guardaron como JPEG locales en `apps/web/public/images`. Los nombres y las fichas del catálogo son datos de demostración.
 
 <details>
 <summary>Prompts usados</summary>
