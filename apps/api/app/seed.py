@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from .db import session_scope
 from .models import Category, DemoProductSale, Product
+from .services.indexing import reindex_all
 
 CATEGORIES = [
     {"name": "Computación", "slug": "computacion"},
@@ -140,6 +141,21 @@ async def seed_catalog() -> None:
                 session.add(DemoProductSale(product_id=product_row.id, units_sold=product["demo_units_sold"]))
 
 
+async def main() -> None:
+    await seed_catalog()
+    try:
+        async with session_scope() as session:
+            indexed, unchanged = await reindex_all(session)
+    except Exception as error:
+        message = getattr(error, "message", type(error).__name__)
+        print(f"Catálogo cargado, pero no se pudo generar el índice vectorial ({message}).")
+        print("Cuando Ollama esté disponible ejecuta `npm run db:index`.")
+        return
+    print(
+        f"Catálogo de demostración disponible. "
+        f"Índice: {indexed} productos embedidos, {unchanged} sin cambios."
+    )
+
+
 if __name__ == "__main__":
-    asyncio.run(seed_catalog())
-    print("Catálogo de demostración disponible.")
+    asyncio.run(main())

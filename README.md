@@ -1,6 +1,6 @@
 # Nodo Tecnología
 
-Tienda de demostración en español con precios en soles. Incluye portada, catálogo filtrable, fichas técnicas, carrito persistente y un panel administrativo para gestionar productos, categorías e inventario. El dashboard consulta PostgreSQL para calcular las existencias, los productos agotados y los carritos activos.
+Tienda de demostración en español con precios en soles. Incluye portada, catálogo filtrable, fichas técnicas, carrito persistente, un panel administrativo para gestionar productos, categorías e inventario y un chat de atención al cliente con RAG (pgvector + Ollama). El dashboard consulta PostgreSQL para calcular las existencias, los productos agotados y los carritos activos.
 
 ## Estructura
 
@@ -16,7 +16,7 @@ packages/
 
 ## Arranque local
 
-Se necesita Node.js 24, Python 3.12+ y PostgreSQL 16+ accesible en `127.0.0.1:5432`. Ejecuta los comandos desde la raíz del proyecto.
+Se necesita Node.js 24, Python 3.12+, PostgreSQL 16+ con pgvector accesible en `127.0.0.1:5432` y [Ollama](https://ollama.com) escuchando en `127.0.0.1:11434` con los modelos `bge-m3` (embeddings) y `qwen3:1.7b` (generación): `ollama pull bge-m3 && ollama pull qwen3:1.7b`. Ejecuta los comandos desde la raíz del proyecto.
 
 1. Para una instalación nueva, copia `.env.example` a `.env` y asigna `POSTGRES_PASSWORD` y una `ADMIN_PASSWORD` de al menos 12 caracteres. `ADMIN_EMAIL` define el correo inicial.
 2. Prepara el entorno de Python y las dependencias de Node:
@@ -35,7 +35,10 @@ Se necesita Node.js 24, Python 3.12+ y PostgreSQL 16+ accesible en `127.0.0.1:54
    npm run db:migrate
    npm run db:seed
    npm run admin:create
+   npm run db:index
    ```
+
+   `npm run db:index` genera el índice vectorial de los productos (bge-m3 → pgvector). Es el único paso que necesita Ollama; si no está disponible, repítelo después con `npm run db:index`.
 
 4. Ejecuta `npm run dev` y abre [la tienda](http://127.0.0.1:5173). La API escucha en el puerto 3001 y Vite reenvía `/api`. Abre [Administración](http://127.0.0.1:5173/admin) con el correo y la contraseña configurados en `.env`.
 
@@ -48,13 +51,28 @@ Para servir el cliente compilado y la API desde un mismo origen, ejecuta `npm ru
 - **Resumen** muestra inventario de productos publicados por categoría, stock bajo de 1 a 5 unidades y productos agotados. Un carrito cuenta como activo cuando contiene artículos y su cookie sigue vigente (30 días).
 - **Carrito** toma el precio y el stock actuales de PostgreSQL. El subtotal suma las líneas con stock suficiente y el comprador puede ajustar o quitar las demás líneas.
 
+## Chat RAG de la tienda
+
+El chat de atención al cliente de la tienda es un asistente con recuperación aumentada (RAG):
+
+- **Endpoint** `POST /api/chat` con `{message, history?}`. Responde `{reply, products[]}` con un texto generado por `qwen3:1.7b` y hasta 5 productos recuperados del catálogo (tarjetas enlazadas a la ficha).
+- **Recuperación híbrida**: similitud de coseno con pgvector sobre los embeddings de `bge-m3` (índice HNSW en `product_embeddings`) más filtros SQL extraídos del mensaje en español: precio máximo/mínimo («menos de S/ 2500»), categoría (tolerante a singular/plural), SKU exacto y disponibilidad. Si un filtro no deja candidatos, se repite la búsqueda sin filtro.
+- **Precios y stock siempre actuales**: el documento indexado no incluye precio ni existencias; se leen de PostgreSQL en cada consulta para no responder con datos obsoletos.
+- **Historial en el cliente**: el frontend envía los últimos 5 turnos; el servidor los recorta y acorta (500 caracteres por mensaje) antes de armar el prompt. No se guarda nada en la base.
+- **Límite de uso**: 20 mensajes por minuto por cliente (`CHAT_RATE_LIMIT`); si Ollama no responde, la API devuelve `503 CHAT_UNAVAILABLE` sin romper la interfaz.
+- El asistente del panel (`/admin/chat/demo`) conserva sus vistas guionizadas sobre ventas simuladas.
+
+Reindexa el catálogo con `npm run db:index` (también se ejecuta solo tras `npm run db:seed` y al crear o editar un producto en el panel; si Ollama está caído en ese momento, el panel sigue funcionando y el índice se repara con `db:index`).
+
+Variables relacionadas en `.env`: `OLLAMA_URL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_CHAT_MODEL`, `OLLAMA_KEEP_ALIVE`, `CHAT_TOP_K`, `CHAT_HISTORY_MAX`, `CHAT_RATE_LIMIT`.
+
 ## Chats de demostración
 
-La tienda tiene un chat de atención al cliente con el ranking de ventas simuladas y recomendaciones del catálogo. El asistente del panel muestra un resumen de ventas, el ranking, los productos con menos stock y las estadísticas de un producto. Ambos siguen un guion fijo y consultan PostgreSQL al avanzar cada turno.
+El asistente del panel muestra un resumen de ventas, el ranking, los productos con menos stock y las estadísticas de un producto, con guion fijo y consultas a PostgreSQL al avanzar cada turno.
 
-Al enviar un mensaje aparece la frase del guion correspondiente. Al seguir un enlace del chat se conserva la conversación. En móvil, vuelve a abrir el chat desde su botón para retomarla. **Cerrar chat** reinicia el guion.
+Al seguir un enlace del chat se conserva la conversación. En móvil, vuelve a abrir el chat desde su botón para retomarla. **Cerrar chat** reinicia la conversación (incluido el historial del RAG).
 
-`npm run db:seed` es idempotente: recarga el catálogo y el ranking de demostración sin duplicar datos.
+`npm run db:seed` es idempotente: recarga el catálogo, el ranking de demostración y el índice vectorial sin duplicar datos.
 
 ## API y catálogo para RAG
 
@@ -69,6 +87,7 @@ Al enviar un mensaje aparece la frase del guion correspondiente. Al seguir un en
 | `PUT /api/cart/items/:productId` | Fija `quantity` para el producto. |
 | `DELETE /api/cart/items/:productId` | Quita la línea. |
 | `GET /api/chat/demo` | Consulta las vistas `top-sellers` y `recommendation` mediante `view`. |
+| `POST /api/chat` | Chat RAG: `{message, history?}` → `{reply, products[]}`. |
 | `GET /api/admin/chat/demo` | Consulta `sales-summary`, `top-sellers`, `low-stock` y `product-stats` con sesión administrativa. |
 | `/api/admin` | Sesión, productos, categorías y dashboard. |
 
@@ -81,10 +100,11 @@ Las escrituras HTTP requieren el encabezado `Origin` del sitio. Si se configura 
 `apps/api/app` está organizado por capas:
 
 - `api/` — rutas FastAPI, middlewares (origen, límite de cuerpo, caché y cabeceras) y traducción de excepciones a `{error:{code,message}}`.
-- `services/` — reglas de negocio y conversión a los contratos de respuesta.
-- `repositories/` — consultas SQLAlchemy asíncronas sobre PostgreSQL.
-- `models/` — entidades SQLAlchemy (migraciones en `alembic/`).
+- `services/` — reglas de negocio, conversión a los contratos de respuesta, indexación de productos (`indexing.py`) y el flujo RAG (`rag.py`).
+- `repositories/` — consultas SQLAlchemy asíncronas sobre PostgreSQL, incluida la recuperación vectorial con pgvector (`retrieval.py`).
+- `models/` — entidades SQLAlchemy (migraciones en `alembic/`), incluida `product_embeddings`.
 - `schemas/` — contratos Pydantic idénticos al JSON que ya consume el frontend.
+- `core/` — cliente HTTP de Ollama (`ollama.py`), seguridad, tokens, límite de intentos y errores de negocio.
 
 ## Pruebas
 
@@ -93,7 +113,7 @@ npm test
 npm run build
 ```
 
-La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa, límite de intentos de acceso y métricas de los chats.
+La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa, límite de intentos de acceso, métricas de los chats y el flujo RAG (extracción de filtros, límite de historial, recuperación con pgvector y `POST /api/chat`). Los tests de integración con Ollama se omiten automáticamente si el servicio no responde.
 
 ## Migración de datos
 

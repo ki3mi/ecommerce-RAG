@@ -356,11 +356,12 @@ def test_las_recomendaciones_priorizan_existencias_y_no_repiten(app, database):
     assert another["product"]["id"] != stats["product"]["id"]
     sale = db_run(
         scalar(
-            "SELECT units_sold FROM demo_product_sales WHERE product_id = :pid",
+            "SELECT COALESCE((SELECT units_sold FROM demo_product_sales "
+            "WHERE product_id = :pid), 0)",
             pid=another["product"]["id"],
         )
     )
-    assert another["product"]["unitsSold"] == (sale or 0)
+    assert another["product"]["unitsSold"] == sale
 
 
 def test_los_chats_responden_con_datos_vacios_o_el_unico_producto_publicado(app, database):

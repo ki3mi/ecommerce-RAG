@@ -141,6 +141,24 @@ class StatusInput(BaseModel):
     status: ProductStatusLiteral
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: Annotated[str, StringConstraints(min_length=1, max_length=500, strip_whitespace=True)]
+
+
+class ChatInput(BaseModel):
+    message: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    history: Annotated[list[ChatTurn], Field(default_factory=list, max_length=20)]
+
+    @field_validator("message")
+    @classmethod
+    def _message(cls, value: str) -> str:
+        message = value.strip()
+        if not message:
+            raise ValueError("Mensaje vacío")
+        return message
+
+
 async def shop_chat_params(
     view: Literal["top-sellers", "recommendation"],
     previousProductId: NumericId | None = None,
@@ -159,6 +177,8 @@ __all__ = [
     "AddCartItem",
     "CatalogFilters",
     "CategoryInput",
+    "ChatInput",
+    "ChatTurn",
     "CreateProductInput",
     "LoginInput",
     "ProductInput",

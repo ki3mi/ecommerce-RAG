@@ -15,3 +15,9 @@ export type ChatReply =
   | { kind: 'admin-top-sellers'; products: ChatSale[] }
   | { kind: 'low-stock'; products: ChatInventory[] }
   | { kind: 'product-stats'; product: (ChatProduct & { unitsSold: number }) | null };
+
+/** Respuesta del chat con recuperación semántica (RAG). */
+export type ChatAnswer = { reply: string; products: ChatProduct[] };
+
+/** Turno de historial enviado al endpoint RAG (máx. 5 en el servidor). */
+export type ChatTurn = { role: 'user' | 'assistant'; content: string };

@@ -19,6 +19,7 @@
     "start": "cd apps/api && .venv\\Scripts\\python.exe -m uvicorn app.main:app --port 3001",
     "db:migrate": "cd apps/api && .venv\\Scripts\\python.exe -m alembic upgrade head",
     "db:seed": "cd apps/api && .venv\\Scripts\\python.exe -m app.seed",
+    "db:index": "cd apps/api && .venv\\Scripts\\python.exe -m app.reindex",
     "admin:create": "cd apps/api && .venv\\Scripts\\python.exe -m app.create_admin",
     "test": "cd apps/api && .venv\\Scripts\\python.exe -m pytest"
   },

@@ -1,6 +1,7 @@
 """Modelos SQLAlchemy: la fuente de verdad del esquema en PostgreSQL."""
 from datetime import datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 PRODUCT_STATUSES = ("published", "archived")
+EMBEDDING_DIMENSIONS = 1024  # bge-m3
 
 
 class Base(DeclarativeBase):
@@ -127,6 +129,29 @@ class DemoProductSale(Base):
     units_sold: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class ProductEmbedding(Base):
+    """Vector de bge-m3 por producto; se reemplaza solo cuando cambia el contenido."""
+
+    __tablename__ = "product_embeddings"
+    __table_args__ = (
+        Index(
+            "product_embeddings_embedding_idx",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    product_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("products.id", ondelete="CASCADE"), primary_key=True
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding = mapped_column(Vector(EMBEDDING_DIMENSIONS), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 __all__ = [
     "AdminSession",
     "AdminUser",
@@ -135,6 +160,8 @@ __all__ = [
     "CartItem",
     "Category",
     "DemoProductSale",
+    "EMBEDDING_DIMENSIONS",
     "PRODUCT_STATUSES",
     "Product",
+    "ProductEmbedding",
 ]

@@ -193,6 +193,16 @@ ChatReply = Union[
 ]
 
 
+# --- Chat RAG --------------------------------------------------------------
+
+
+class ChatAnswer(BaseModel):
+    """Respuesta del asistente con recuperación semántica."""
+
+    reply: str
+    products: list[ChatProduct]
+
+
 class ErrorBody(BaseModel):
     code: str
     message: str
@@ -212,6 +222,7 @@ __all__ = [
     "CartOut",
     "CategoryOut",
     "CategoryRef",
+    "ChatAnswer",
     "ChatInventory",
     "ChatProduct",
     "ChatReply",

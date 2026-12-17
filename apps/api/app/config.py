@@ -29,6 +29,21 @@ class Settings(BaseSettings):
     # "null" desactiva el pool de conexiones (usado en pruebas con bucles cortos).
     DB_POOL: str = "pool"
 
+    # Ollama (embeddings con bge-m3 y generación con qwen3).
+    OLLAMA_URL: str = "http://127.0.0.1:11434"
+    OLLAMA_EMBED_MODEL: str = "bge-m3"
+    OLLAMA_CHAT_MODEL: str = "qwen3:1.7b"
+    OLLAMA_KEEP_ALIVE: str = "30m"
+    OLLAMA_EMBED_TIMEOUT: float = 30.0
+    OLLAMA_CHAT_TIMEOUT: float = 120.0
+
+    # Chat RAG: recuperación y contexto.
+    CHAT_TOP_K: int = 5
+    CHAT_HISTORY_MAX: int = 5
+    CHAT_HISTORY_MESSAGE_LIMIT: int = 500
+    CHAT_RATE_LIMIT: int = 20
+    CHAT_RATE_WINDOW: float = 60.0
+
     @property
     def database_url(self) -> str:
         if self.DATABASE_URL:

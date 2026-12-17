@@ -104,6 +104,16 @@
 .chat-product-copy { min-width: 0; }
 .chat-result { display: grid; gap: 8px; margin-top: 8px; }
 .chat-result .button { justify-self: start; }
+.chat-rag-products { display: grid; gap: 7px; margin-top: 8px; }
+.chat-rag-product {
+  display: block;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: inherit;
+  text-decoration: none;
+}
+.chat-rag-product:hover { border-color: var(--accent-dark); background: #ffffffa8; }
 .chat-statistics { display: grid; gap: 7px; margin: 4px 0 0; }
 .chat-statistics dt { color: var(--muted); font-size: .84rem; }
 .chat-statistics dd { margin: 0; font-weight: 770; }

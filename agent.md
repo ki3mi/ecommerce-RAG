@@ -22,18 +22,12 @@ Esta combinación constituye una arquitectura **RAG (Retrieval-Augmented Generat
 
 - Se trata de una **tienda online** con interfaz para compradores.
 - El sistema tendrá un **chatbot de atención al cliente** integrado en el frontend.
-- Se utilizará **OpenRouter** para consumir modelos de IA mediante API.
-- Se desea un **modelo de texto** para conversar y un **modelo de embeddings** para recuperación semántica.
+- **Implementado:** los modelos corren en **Ollama local** (`OLLAMA_URL`, por defecto `http://127.0.0.1:11434`): embeddings con **`bge-m3`** (1024 dimensiones) y generación con **`qwen3:1.7b`**. No hay claves de API externas; todo el tráfico sale del backend. (La opción OpenRouter queda descartada por ahora; la capa `app/core/ollama.py` es el adaptador sustituible.)
+- **Implementado:** el índice vectorial es **pgvector** en la propia PostgreSQL (extensión `vector`, tabla `product_embeddings`, índice HNSW por similitud de coseno). No se usa Qdrant.
 - El desarrollo está orientado al stack **React + FastAPI (Python) + TypeScript + PostgreSQL**.
-- La clave API de OpenRouter debe almacenarse **exclusivamente en el backend**.
 - **No integrar n8n** en la solución, la arquitectura, el despliegue ni las instrucciones.
-
-### Propuestas iniciales (no tratarlas como decisiones irrevocables)
-
-- **Motor de búsqueda vectorial:** Qdrant, manteniendo PostgreSQL como fuente de verdad de los productos.
-- **Estrategia de consulta:** búsqueda híbrida (coincidencia semántica + filtros estructurados en PostgreSQL).
-- **Modelos iniciales:** parametrizar los identificadores de OpenRouter mediante variables de entorno, priorizando opciones gratuitas aptas para pruebas. **Verificar disponibilidad, precios, límites y soporte de embeddings antes de seleccionarlos**; no codificar permanentemente identificadores asumidos.
-- **Operaciones transaccionales** (agregar al carrito, cambios de pedido, devoluciones): fuera del alcance de la primera versión, salvo autorización explícita.
+- **Historial conversacional:** ventana de **5 mensajes** enviada por el cliente (`CHAT_HISTORY_MAX=5`); no se persiste en la base.
+- **Frontend:** el chat de la tienda envía el texto real del usuario a `POST /api/chat`; los endpoints `/chat/demo` y `/admin/chat/demo` se conservan con sus vistas guionizadas.
 
 ## 3. Arquitectura de referencia
 
@@ -53,29 +47,17 @@ Esta combinación constituye una arquitectura **RAG (Retrieval-Augmented Generat
                   ┌──────────────┴────────────────┐
                   ▼                               ▼
         ┌───────────────────┐          ┌─────────────────────┐
-        │ API de embeddings │          │ PostgreSQL               │
-        │ vía OpenRouter    │          │ Catálogo, stock,    │
-        │ (consulta a vector)│         │ precio, pedidos, etc│
-        └─────────┬─────────┘          └──────────┬──────────┘
-                  │                               │
-                  ▼                               │
-        ┌───────────────────┐                     │
-        │ Índice vectorial  │                     │
-        │ Qdrant (opcional) │                     │
-        │ IDs + similitud   │                     │
-        └─────────┬─────────┘                     │
+        │ Ollama local      │          │ PostgreSQL + pgvector│
+        │ bge-m3 (embeds)   │          │ Catálogo, stock,    │
+        │ qwen3:1.7b (texto)│          │ precio, índice      │
+        └─────────┬─────────┘          │ vectorial (HNSW)    │
+                  │                    └──────────┬──────────┘
                   │                               │
                   └──────────────┬────────────────┘
                                  ▼
                      ┌─────────────────────────┐
                      │ Contexto validado RAG   │
                      │ Productos y condiciones │
-                     └────────────┬────────────┘
-                                  │
-                                  ▼
-                     ┌─────────────────────────┐
-                     │ LLM vía OpenRouter      │
-                     │ Respuesta en español    │
                      └────────────┬────────────┘
                                   │
                                   ▼
@@ -92,11 +74,10 @@ Esta combinación constituye una arquitectura **RAG (Retrieval-Augmented Generat
 | Componente | Responsabilidad |
 |---|---|
 | React | Componente de chat, envío de mensajes, estados de carga y error, visualización de productos recomendados. |
-| FastAPI + Python | Orquestación de consultas, validación, recuperación, construcción del contexto, llamadas a OpenRouter y control de acceso (`apps/api`, capas `routes` → `services` → `repositories`). |
-| PostgreSQL | Datos oficiales del catálogo, inventario, precios, categorías y demás datos de negocio. |
-| OpenRouter (embeddings) | Producir vectores del texto de consulta y textos indexables. |
-| Qdrant u otro índice vectorial | Recuperar identificadores candidatos por similitud semántica, sujeto a disponibilidad y decisión técnica. |
-| OpenRouter (LLM) | Redactar la respuesta usando únicamente los datos disponibles y las reglas del negocio. |
+| FastAPI + Python | Orquestación de consultas, validación, recuperación, construcción del contexto, llamadas a Ollama y control de acceso (`apps/api`, capas `routes` → `services` → `repositories`). |
+| PostgreSQL + pgvector | Datos oficiales del catálogo, inventario, precios, categorías e índice vectorial (`product_embeddings`). |
+| Ollama (`bge-m3`) | Producir vectores del texto de consulta y de los documentos indexados. |
+| Ollama (`qwen3:1.7b`) | Redactar la respuesta usando únicamente los datos disponibles y las reglas del negocio. |
 
 ## 4. Casos de uso y estrategia de consulta
 
@@ -134,69 +115,78 @@ No indexar datos personales de clientes, tokens, contraseñas ni información qu
 5. Recuperar candidatos del índice vectorial (si existe) y aplicar filtros de negocio.
 6. Obtener productos y atributos **actuales** desde PostgreSQL mediante consultas parametrizadas.
 7. Construir un contexto RAG acotado con los resultados confiables y el mensaje del cliente.
-8. Invocar el LLM de OpenRouter indicando que no invente precios, stock, políticas, promociones ni características.
+8. Invocar el LLM (Ollama `qwen3:1.7b`) indicando que no invente precios, stock, políticas, promociones ni características.
 9. Devolver una respuesta estructurada, idealmente con identificadores de productos citados para renderizarlos desde el frontend.
 10. Ante ausencia de resultados o problemas del proveedor, ofrecer una respuesta de respaldo explícita, sin afirmar datos no verificados.
 
-### Contrato HTTP inicial propuesto
+### Contrato HTTP implementado
 
-Solicitud:
+Solicitud (`apps/api/app/schemas/inputs.py` → `ChatInput`):
 
 ```http
 POST /api/chat
 Content-Type: application/json
+Origin: http://127.0.0.1:5173
 ```
 
 ```json
 {
   "message": "Busco una laptop para programar por menos de S/ 2500",
-  "conversationId": "opcional-id-de-sesion"
+  "history": [
+    { "role": "user", "content": "hola" },
+    { "role": "assistant", "content": "¡Hola! ¿Qué necesitas?" }
+  ]
 }
 ```
 
-Respuesta orientativa:
+`message` admite 1 a 1000 caracteres; `history` es opcional (máx. 20 turnos enviados, el servidor conserva los últimos 5 y trunca cada contenido a 500 caracteres). No hay `conversationId`: el historial vive en el cliente.
+
+Respuesta (`ChatAnswer`):
 
 ```json
 {
   "reply": "Encontré opciones que podrían ajustarse a tu presupuesto.",
   "products": [
     {
-      "id": 101,
-      "name": "Producto obtenido de PostgreSQL",
-      "price": 2299.90,
+      "id": 1,
+      "name": "Laptop Atlas 14",
+      "sku": "SKU-105",
+      "slug": "atlas-14",
+      "imageUrl": "/images/atlas-14.jpg",
+      "priceCents": 229990,
       "currency": "PEN",
-      "available": true
+      "stock": 12
     }
-  ],
-  "conversationId": "id-de-sesion"
+  ]
 }
 ```
 
-Este contrato es una **propuesta**, no una definición confirmada del esquema existente. Adaptarlo a las entidades, nombres y rutas reales del repositorio antes de implementarlo.
+Errores con el formato estándar `{error:{code,message}}`: `INVALID_INPUT`, `ORIGIN_REJECTED`, `RATE_LIMITED` (20 req/min), `CHAT_UNAVAILABLE` (503, Ollama caído).
 
 ## 7. Configuración y credenciales
 
-Definir variables de entorno equivalentes a:
+Variables de entorno reales (`.env` en la raíz del monorepo; `.env.example` documenta las claves):
 
 ```dotenv
-OPENROUTER_API_KEY=REEMPLAZAR_EN_ENTORNO_SEGURO
-OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
-OPENROUTER_CHAT_MODEL=MODELO_DE_TEXTO_VERIFICADO
-OPENROUTER_EMBEDDING_MODEL=MODELO_DE_EMBEDDINGS_VERIFICADO
+OLLAMA_URL=http://127.0.0.1:11434
+OLLAMA_EMBED_MODEL=bge-m3
+OLLAMA_CHAT_MODEL=qwen3:1.7b
+OLLAMA_KEEP_ALIVE=30m
+OLLAMA_EMBED_TIMEOUT=30
+OLLAMA_CHAT_TIMEOUT=120
 
-DATABASE_URL=CONFIGURAR_SEGUN_EL_PROYECTO
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=OPCIONAL_SEGUN_DESPLIEGUE
-
-CHAT_MAX_MESSAGE_LENGTH=1000
-CHAT_RETRIEVAL_TOP_K=5
+CHAT_TOP_K=5
+CHAT_HISTORY_MAX=5
+CHAT_HISTORY_MESSAGE_LIMIT=500
+CHAT_RATE_LIMIT=20
+CHAT_RATE_WINDOW=60
 ```
 
-- La API Key **nunca** debe incluirse en React ni exponerse mediante respuestas HTTP, registros o repositorios.
+- No hay claves de API: Ollama corre localmente y solo el backend lo contacta por HTTP.
 - Mantener `.env` fuera de Git y proporcionar un `.env.example` sin secretos reales.
-- Una única API Key de OpenRouter puede autorizar el uso de varios modelos según disponibilidad y permisos de la cuenta.
-- Comprobar límites, cuota, errores 429, latencia y fallos de proveedor. **No asumir capacidad gratuita ilimitada.**
-- Incorporar límites de tiempo, reintentos prudentes, registro de errores sin datos sensibles y un mensaje de recuperación para el usuario.
+- Los identificadores de modelo son parametrizables por variable de entorno; no codificarlos en la lógica de negocio.
+- Comprobar latencia (qwen3:1.7b puede tardar segundos), errores de conexión y agotamiento de memoria. La API responde `503 CHAT_UNAVAILABLE` si Ollama no está disponible, sin caer la interfaz.
+- Incorporar límites de tiempo, registro de errores sin datos sensibles y un mensaje de recuperación para el usuario.
 
 ## 8. Seguridad, privacidad y fiabilidad
 
@@ -215,60 +205,56 @@ CHAT_RETRIEVAL_TOP_K=5
 
 1. **Inspeccionar primero el repositorio existente.** Identificar framework, estructura, modelos de datos, rutas, autenticación y convenciones. No reemplazar funcionalidades sin justificación.
 2. Trabajar en **TypeScript** para backend y frontend cuando corresponda; respetar los patrones del proyecto.
-3. Separar módulos de `chat`, `retrieval`, `embeddings`, `openrouter`, `catalog` y `indexing`, o sus equivalentes según la arquitectura encontrada.
-4. Encapsular OpenRouter tras interfaces/adaptadores para poder cambiar de modelo o proveedor sin reescribir la lógica de negocio.
+3. Separar módulos de `chat`, `retrieval`, `embeddings`, `ollama`, `catalog` e `indexing` (ya presentes en `apps/api/app/{services,repositories,core}`).
+4. Encapsular el proveedor de modelos tras interfaces/adaptadores (`app/core/ollama.py`) para poder cambiar de modelo o proveedor sin reescribir la lógica de negocio.
 5. Evitar suposiciones sobre el esquema de PostgreSQL: consultar las entidades reales antes de escribir SQL o migraciones.
 6. Implementar recuperadores híbridos con filtros autorizados y consultas parametrizadas.
 7. Diseñar la respuesta del backend de manera que React pueda presentar tarjetas enlazadas a productos reales.
-8. No introducir Qdrant ni otro servicio adicional hasta comprobar si la escala del catálogo y los requisitos justifican su despliegue. Si se adopta Qdrant, documentar su puesta en marcha y sincronización.
+8. No introducir Qdrant ni otro servicio adicional: pgvector ya cubre la escala actual (la extensión está instalada en el contenedor `rag-postgres`).
 9. Introducir cambios pequeños, comprobables y reversibles; agregar pruebas y documentación por componente.
 10. No introducir **n8n** ni otros orquestadores visuales como requisito.
 11. No inventar políticas de ventas, plazos de entrega, esquemas o requisitos empresariales no proporcionados. Señalar las decisiones pendientes.
 
 ## 10. Plan incremental de desarrollo
 
-### Fase 1 — Conexión con OpenRouter
+> **Estado (2026-12-17):** las fases 1 a 4 están **implementadas** con Ollama local + pgvector (ver §2 «Confirmado»). La fase 5 queda pendiente.
 
-- Crear una API Key y configurarla en el backend.
-- Verificar una petición sencilla de texto.
-- Verificar el endpoint de embeddings con el modelo elegido y registrar su dimensionalidad.
-- Manejar fallos, cuotas y tiempos de espera.
+### Fase 1 — Conexión con el proveedor de modelos ✅
+
+- `app/core/ollama.py` llama a `POST /api/embeddings` (bge-m3) y `POST /api/chat` (qwen3:1.7b) con `keep_alive` y timeouts configurables.
+- Sin credenciales; fallos traducidos a `503 CHAT_UNAVAILABLE`.
 
 **Criterio de aceptación:** se reciben respuestas de texto y embeddings sin exponer credenciales al cliente.
 
-### Fase 2 — Indexación y recuperación
+### Fase 2 — Indexación y recuperación ✅
 
-- Inspeccionar el esquema de productos en PostgreSQL.
-- Construir el proceso de indexación inicial.
-- Implementar búsqueda semántica con resultados ligados a `product_id`.
-- Añadir filtros exactos por precio, stock y categoría donde existan los datos.
+- Migración Alembic `0002_chat_rag`: extensión `vector`, tabla `product_embeddings` (`product_id`, `embedding vector(1024)`, `content_hash`, `updated_at`) e índice HNSW de coseno.
+- `app/services/indexing.py`: documento por producto (nombre, marca, categoría, SKU, descripción, características — **sin precio ni stock**), hash SHA-256 para re-embeber solo lo que cambia; ganchos en el panel y en `db:seed`, más `npm run db:index`.
+- `app/repositories/retrieval.py`: orden por `embedding <=> consulta` con filtros SQL (precio, categoría, SKU, disponibilidad, publicado) y respaldo sin filtro.
 
 **Criterio de aceptación:** las búsquedas devuelven productos pertinentes y atributos vigentes.
 
-### Fase 3 — RAG conversacional
+### Fase 3 — RAG conversacional ✅
 
-- Implementar `POST /api/chat`.
-- Preparar un prompt de sistema con prohibición explícita de inventar información comercial.
-- Enviar al LLM contexto limitado y relevante.
-- Devolver respuesta textual y referencias a productos.
+- `POST /api/chat` (`app/api/routes/rag.py`) con rate limit, validación Pydantic y flujo en `app/services/rag.py`.
+- Prompt de sistema en español con prohibición explícita de inventar precios, stock, características o políticas; contexto con precio y stock actuales leídos de PostgreSQL.
+- Respuesta `{reply, products[]}` con los productos citados.
 
 **Criterio de aceptación:** el chatbot contesta preguntas reales sobre el catálogo y reconoce cuando la información es insuficiente.
 
-### Fase 4 — Integración en React
+### Fase 4 — Integración en React ✅
 
-- Crear el widget de chat y manejar estados de interfaz.
-- Mostrar los productos recuperados con sus enlaces reales.
-- Mantener contexto conversacional de forma controlada.
-- Implementar fallback cuando el proveedor no responda.
+- `apps/web/src/chat.tsx`: el widget de la tienda envía el mensaje real y el historial (máx. 5 turnos) a `/api/chat`, renderiza `reply` y tarjetas enlazadas a `/productos/:slug`, con estados de carga, error/reintento y abort.
+- El panel admin conserva sus vistas demo. **Cerrar chat** limpia el historial.
 
 **Criterio de aceptación:** un usuario puede consultar productos desde la tienda sin abandonar el sitio.
 
-### Fase 5 — Evaluación y endurecimiento
+### Fase 5 — Evaluación y endurecimiento (pendiente)
 
 - Crear una batería de consultas en español: semánticas, exactas, mixtas, ambiguas y fuera de catálogo.
-- Medir pertinencia de recuperación, fidelidad de respuesta, latencia, errores y consumo de cuotas.
+- Medir pertinencia de recuperación, fidelidad de respuesta, latencia y errores.
 - Probar controles de seguridad, inyección de instrucciones y acceso indebido a datos.
-- Documentar despliegue, variables de entorno y proceso de actualización del índice.
+- Documentar despliegue y proceso de actualización del índice (parcialmente cubierto en README).
 
 **Criterio de aceptación:** el sistema no revela datos sensibles ni inventa hechos de negocio en los casos de prueba, y se conocen sus limitaciones de coste y disponibilidad.
 
@@ -286,13 +272,14 @@ CHAT_RETRIEVAL_TOP_K=5
 
 ## 12. Información pendiente antes de consolidar decisiones
 
-- Estructura exacta del repositorio, endpoints disponibles y esquema de tablas de PostgreSQL.
-- Tamaño previsto del catálogo y frecuencia de actualización.
-- Modelo de texto y modelo de embeddings definitivos; límites y costes actuales de OpenRouter.
-- Índice vectorial definitivo (Qdrant u otra estrategia apropiada al volumen de productos).
-- Políticas comerciales verificadas, documentación de ayuda y condiciones de envío.
-- Requisitos de autenticación, persistencia de conversaciones y tratamiento de datos.
+- ~~Estructura exacta del repositorio, endpoints disponibles y esquema de tablas de PostgreSQL.~~ **Resuelto:** monorepo FastAPI + React con esquema Alembic descrito en `README.md`.
+- Tamaño previsto del catálogo y frecuencia de actualización (hoy: 8 productos; el índice HNSW aguanta catálogos mucho mayores).
+- ~~Modelo de texto y modelo de embeddings definitivos.~~ **Resuelto:** `qwen3:1.7b` y `bge-m3` vía Ollama local.
+- ~~Índice vectorial definitivo.~~ **Resuelto:** pgvector en PostgreSQL.
+- Políticas comerciales verificadas, documentación de ayuda y condiciones de envío (el prompt prohíbe inventarlas).
+- Requisitos de persistencia de conversaciones (hoy: historial solo en cliente, ventana de 5).
 - Si una versión posterior habilitará herramientas transaccionales para carrito y pedidos.
+- Fase 5: batería de evaluación de pertinencia y latencia.
 
 ---
 

@@ -12,6 +12,7 @@ from ..repositories import catalog as catalog_repository
 from ..schemas.contract import AdminProductOut, CategoryOut, DashboardOut
 from ..schemas.inputs import CategoryInput, CreateProductInput, ProductInput
 from .catalog import get_admin_product, list_categories, to_admin_product
+from .indexing import index_product_quiet
 
 
 def slug_for(text: str) -> str:
@@ -51,6 +52,7 @@ async def create_product(session: AsyncSession, input: CreateProductInput) -> Ad
         if translated is None:
             raise
         raise translated
+    await index_product_quiet(session, product.id)
     return await get_admin_product(session, product.id)
 
 
@@ -64,6 +66,7 @@ async def update_product(session: AsyncSession, product_id: int, input: ProductI
         if translated is None:
             raise
         raise translated
+    await index_product_quiet(session, product_id)
     return await get_admin_product(session, product_id)
 
 
@@ -71,6 +74,7 @@ async def set_product_status(session: AsyncSession, product_id: int, status: str
     await catalog_repository.update_product(
         session, product_id, {"status": status, "updated_at": datetime.now(UTC)}
     )
+    await index_product_quiet(session, product_id)
     return await get_admin_product(session, product_id)
 
 

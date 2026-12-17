@@ -10,6 +10,7 @@ from .api.errors import register_exception_handlers
 from .api.middleware import ApiGuardMiddleware
 from .api.routes.admin import admin_router
 from .api.routes.public import cart_router, catalog_router, chat_router, health_router
+from .api.routes.rag import router as rag_router
 from .config import PROJECT_ROOT, get_settings
 from .core.errors import ApiError
 from .core.rate_limit import RateLimiter
@@ -53,6 +54,7 @@ def create_app(*, serve_frontend: bool = True) -> FastAPI:
 
     app.state.settings = settings
     app.state.login_limiter = RateLimiter(LOGIN_RATE_LIMIT, LOGIN_RATE_WINDOW)
+    app.state.chat_limiter = RateLimiter(settings.CHAT_RATE_LIMIT, settings.CHAT_RATE_WINDOW)
 
     app.add_middleware(
         ApiGuardMiddleware,
@@ -66,6 +68,7 @@ def create_app(*, serve_frontend: bool = True) -> FastAPI:
     app.include_router(cart_router)
     app.include_router(chat_router)
     app.include_router(admin_router)
+    app.include_router(rag_router)
     app.include_router(_api_fallback_router())
 
     if serve_frontend and (WEB_DIST / "index.html").is_file():

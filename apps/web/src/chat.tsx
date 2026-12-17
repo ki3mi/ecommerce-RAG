@@ -1,7 +1,7 @@
 import { LoaderCircle, MessageCircle, SendHorizontal, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
-import type { ChatProduct, ChatReply, ChatView } from '@nodo/shared/chat';
+import type { ChatAnswer, ChatProduct, ChatReply, ChatTurn, ChatView } from '@nodo/shared/chat';
 import { api, errorMessage, money } from './api.js';
 import { ProductImage } from './ui.js';
 import './chat.css';
@@ -15,7 +15,7 @@ const scripts = {
     launcher: 'Ayuda',
     path: '/chat/demo',
     greeting: '¡Hola! Te damos la bienvenida a Nodo Tecnología.',
-    welcome: 'Escribe un mensaje para explorar los productos con este chat de demostración.',
+    welcome: 'Pregúntame por productos, precios o disponibilidad y buscaré en el catálogo.',
     stages: [
       { view: 'top-sellers', prompt: '¿Cuáles son los productos más vendidos?' },
       { view: 'recommendation', prompt: 'Muéstrame otro producto de la tienda.' },
@@ -46,6 +46,7 @@ const scripts = {
 interface Turn {
   prompt: string;
   reply?: ChatReply;
+  answer?: ChatAnswer;
 }
 
 type QueryState = { status: 'idle' | 'pending' } | { status: 'failed'; message: string };
@@ -194,6 +195,40 @@ export function ChatWidget({ audience }: { audience: Audience }) {
     return script.stages[Math.min(index, script.stages.length - 1)];
   }
 
+  /** Historial de los últimos 5 turnos para el endpoint RAG. */
+  function ragHistory(index: number): ChatTurn[] {
+    const history: ChatTurn[] = [];
+    for (const turn of turns.slice(0, index)) {
+      history.push({ role: 'user', content: turn.prompt });
+      if (turn.answer) history.push({ role: 'assistant', content: turn.answer.reply });
+    }
+    return history.slice(-10);
+  }
+
+  async function fetchRag(index: number, message: string) {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setQuery({ status: 'pending' });
+
+    try {
+      const answer = await api<ChatAnswer>('/chat', {
+        method: 'POST',
+        body: JSON.stringify({ message, history: ragHistory(index) }),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || activeRequest.current !== controller) return;
+      setTurns((current) => current.map((turn, position) => position === index ? { ...turn, answer } : turn));
+      setQuery({ status: 'idle' });
+    } catch (error) {
+      if (!controller.signal.aborted && activeRequest.current === controller) {
+        setQuery({ status: 'failed', message: errorMessage(error) });
+      }
+    } finally {
+      if (activeRequest.current === controller) activeRequest.current = null;
+    }
+  }
+
   async function fetchTurn(index: number) {
     if (activeRequest.current) return;
     const { view } = stageAt(index);
@@ -223,15 +258,25 @@ export function ChatWidget({ audience }: { audience: Audience }) {
     }
   }
 
+  function retry() {
+    const index = turns.length - 1;
+    if (index < 0) return;
+    if (audience === 'shop') void fetchRag(index, turns[index].prompt);
+    else void fetchTurn(index);
+  }
+
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft.trim() || activeRequest.current || query.status !== 'idle') return;
+    const message = draft.trim();
+    if (!message || activeRequest.current || query.status !== 'idle') return;
 
     const index = turns.length;
-    setTurns((current) => [...current, { prompt: stageAt(index).prompt }]);
+    const prompt = audience === 'shop' ? message : stageAt(index).prompt;
+    setTurns((current) => [...current, { prompt }]);
     setDraft('');
     input.current?.focus({ preventScroll: true });
-    void fetchTurn(index);
+    if (audience === 'shop') void fetchRag(index, message);
+    else void fetchTurn(index);
   }
 
   function close() {
@@ -260,7 +305,7 @@ export function ChatWidget({ audience }: { audience: Audience }) {
         }}>
           <header className="chat-header">
             <span className="chat-header-icon"><MessageCircle size={20} aria-hidden="true" /></span>
-            <div><h2 id={panelId + '-title'}>{script.title}</h2><p>Chat de demostración</p></div>
+            <div><h2 id={panelId + '-title'}>{script.title}</h2><p>{audience === 'shop' ? 'Asistente de la tienda' : 'Chat de demostración'}</p></div>
             <button className="chat-close" type="button" aria-label="Cerrar chat" onClick={close}>
               <X size={20} aria-hidden="true" />
             </button>
@@ -270,20 +315,35 @@ export function ChatWidget({ audience }: { audience: Audience }) {
               <p><strong>{script.greeting}</strong></p>
               <p>{script.welcome}</p>
             </div>
-            {turns.map(({ prompt, reply }, index) => (
+            {turns.map(({ prompt, reply, answer }, index) => (
               <div className="chat-turn" key={index}>
                 <p className="chat-bubble chat-bubble--sent">{prompt}</p>
+                {answer && (
+                  <div className="chat-bubble chat-bubble--received">
+                    <p>{answer.reply}</p>
+                    {answer.products.length > 0 && (
+                      <div className="chat-rag-products">
+                        {answer.products.map((product) => (
+                          <Link className="chat-rag-product" key={product.id} onClick={followProduct}
+                            to={'/productos/' + encodeURIComponent(product.slug)}>
+                            <ProductPreview product={product} />
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {reply && <div className="chat-bubble chat-bubble--received"><Answer reply={reply} onNavigate={followProduct} /></div>}
               </div>
             ))}
             {query.status === 'pending' && (
-              <p className="chat-query-status" role="status"><LoaderCircle className="spinner" size={16} aria-hidden="true" /> Consultando la tienda…</p>
+              <p className="chat-query-status" role="status"><LoaderCircle className="spinner" size={16} aria-hidden="true" /> {audience === 'shop' ? 'Pensando en una respuesta…' : 'Consultando la tienda…'}</p>
             )}
             {query.status === 'failed' && (
               <div className="chat-query-status chat-query-status--failed">
                 <p role="alert">{query.message}</p>
                 <button className="button button--outline button--small" type="button"
-                  onClick={() => void fetchTurn(turns.length - 1)}>Reintentar</button>
+                  onClick={retry}>Reintentar</button>
               </div>
             )}
           </div>

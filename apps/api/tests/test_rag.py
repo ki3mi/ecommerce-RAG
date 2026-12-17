@@ -1,0 +1,245 @@
+"""Pruebas del chat RAG: filtros, historial, recuperación y endpoint."""
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+
+from app.repositories.retrieval import ProductFilters
+from app.services import rag
+
+ORIGIN = "http://127.0.0.1:5173"
+
+
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def ollama_disponible() -> bool:
+    from app.core import ollama
+
+    return asyncio.run(ollama.is_available())
+
+
+requiere_ollama = pytest.mark.skipif(
+    not ollama_disponible(), reason="Ollama no responde en OLLAMA_URL"
+)
+
+
+def db_run(coro):
+    return asyncio.run(coro)
+
+
+async def scalar(query: str, **params):
+    from app.db import session_scope
+
+    async with session_scope() as session:
+        return (await session.execute(text(query), params)).scalar_one()
+
+
+# --- Unidades: extracción de filtros e historial -----------------------------
+
+
+def test_los_filtros_interpretan_precio_categoria_sku_y_disponibilidad():
+    categories = [(1, "Laptops", "laptops"), (2, "Audífonos", "audifonos")]
+
+    laptop = rag.parse_filters("¿Tienen una laptop por menos de S/ 2500?", categories)
+    assert laptop.max_price_cents == 250_000
+    assert laptop.category_id == 1
+
+    agotado = rag.parse_filters("¿Qué audífonos agotados hay?", categories)
+    assert agotado.available is False
+    assert agotado.category_id == 2
+
+    sku = rag.parse_filters("Muéstrame el SKU-105", categories)
+    assert sku.sku == "SKU-105"
+
+    libre = rag.parse_filters("Cuéntame de la tienda", categories)
+    assert not libre.applied()
+
+
+def test_los_precios_en_formato_espanol_se_convierten_a_centavos():
+    assert rag.parse_amount("2.500") == 2500
+    assert rag.parse_amount("89,90") == 89.9
+    assert rag.parse_amount("1500.50") == 1500.5
+    assert rag.parse_amount("5") is None  # por debajo del mínimo creíble
+
+
+def test_el_historial_se_limita_a_5_turnos_y_acorta_mensajes():
+    history = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"mensaje {index}"}
+        for index in range(12)
+    ]
+    trimmed = rag.trim_history(history, limit=5, message_limit=500)
+    assert len(trimmed) == 5
+    assert trimmed[-1]["content"] == "mensaje 11"
+
+    long_message = [{"role": "user", "content": "x" * 900}]
+    short = rag.trim_history(long_message, limit=5, message_limit=500)
+    assert len(short[0]["content"]) == 500
+
+    ignored = rag.trim_history(
+        [{"role": "system", "content": "ignorado"}, {"role": "user", "content": " hola "}],
+        limit=5,
+        message_limit=500,
+    )
+    assert ignored == [{"role": "user", "content": "hola"}]
+
+
+# --- Recuperación contra PostgreSQL + pgvector -------------------------------
+
+
+@requiere_ollama
+def test_la_recuperacion_prioriza_similitud_y_respeta_filtros():
+    from app.core import ollama
+    from app.models import EMBEDDING_DIMENSIONS
+    from app.repositories import retrieval
+    from app.services.indexing import reindex_all
+
+    async def scenario() -> None:
+        from app.db import session_scope
+
+        async with session_scope() as session:
+            indexed, _ = await reindex_all(session)
+            assert indexed >= 0
+
+            cheap = await retrieval.search_products(
+                session,
+                await ollama.embed_text("laptop para programar"),
+                filters=ProductFilters(max_price_cents=100_000),
+                top_k=5,
+            )
+            assert cheap, "debería haber productos por debajo de S/ 1000"
+            assert all(product.price_cents <= 100_000 for product, _, _ in cheap)
+
+            sku_rows = await retrieval.search_products(
+                session,
+                await ollama.embed_text("cualquier cosa"),
+                filters=ProductFilters(sku="SKU-105"),
+                top_k=5,
+            )
+            assert [product.sku for product, _, _ in sku_rows] == ["SKU-105"]
+
+            scores = await retrieval.search_products(
+                session,
+                await ollama.embed_text("audífonos con cancelación de ruido"),
+                filters=None,
+                top_k=3,
+            )
+            assert 0 < len(scores) <= 3
+            assert all(0.0 <= score <= 1.0 for _, _, score in scores)
+            assert len(scores[0][0].name) > 0
+
+            dim = await session.execute(text("SELECT vector_dims(embedding) FROM product_embeddings LIMIT 1"))
+            assert dim.scalar_one() == EMBEDDING_DIMENSIONS
+
+    db_run(scenario())
+
+
+# --- Endpoint POST /api/chat -------------------------------------------------
+
+
+def test_el_chat_responde_con_el_contrato_y_sin_origen_se_rechaza(app):
+    http = client(app)
+
+    rejected = http.post("/api/chat", json={"message": "hola"})
+    assert rejected.status_code == 403
+    assert rejected.json()["error"]["code"] == "ORIGIN_REJECTED"
+
+    empty = http.post("/api/chat", headers={"Origin": ORIGIN}, json={"message": " "})
+    assert empty.status_code == 400
+    assert empty.json()["error"]["code"] == "INVALID_INPUT"
+
+    long_message = "a" * 1001
+    too_long = http.post("/api/chat", headers={"Origin": ORIGIN}, json={"message": long_message})
+    assert too_long.status_code == 400
+    assert too_long.json()["error"]["code"] == "INVALID_INPUT"
+
+
+@requiere_ollama
+def test_el_chat_de_la_tienda_recupera_productos_y_contesta(app):
+    http = client(app)
+
+    response = http.post(
+        "/api/chat",
+        headers={"Origin": ORIGIN},
+        json={"message": "¿Tienen una laptop para programar por menos de S/ 2500?"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"reply", "products"}
+    assert body["reply"].strip()
+    assert isinstance(body["products"], list)
+    assert body["products"], "la consulta de laptop debería recuperar candidatos"
+    for product in body["products"]:
+        assert set(product) >= {"id", "name", "sku", "slug", "priceCents", "stock"}
+        assert product["priceCents"] <= 250_000
+
+    follow_up = http.post(
+        "/api/chat",
+        headers={"Origin": ORIGIN},
+        json={
+            "message": "¿Y cuál tiene más stock?",
+            "history": [
+                {"role": "user", "content": "¿Tienen una laptop?"},
+                {"role": "assistant", "content": body["reply"][:400]},
+            ],
+        },
+    )
+    assert follow_up.status_code == 200
+    assert follow_up.json()["reply"].strip()
+
+
+def test_el_chat_limita_las_solicitudes_por_cliente(app):
+    # TestClient se identifica como "testclient"; saturamos esa clave.
+    limiter = app.state.chat_limiter
+    for _ in range(limiter.limit):
+        limiter.hit("testclient")
+
+    http = client(app)
+    response = http.post(
+        "/api/chat",
+        headers={"Origin": ORIGIN},
+        json={"message": "hola"},
+    )
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "RATE_LIMITED"
+
+    limiter._attempts.clear()  # no contamina a otros tests
+
+
+def test_ollama_no_disponible_responde_503(app, monkeypatch):
+    from app.core import ollama
+
+    async def broken_embed(text: str) -> list[float]:
+        raise ollama.unavailable()
+
+    monkeypatch.setattr(ollama, "embed_text", broken_embed)
+    http = client(app)
+    response = http.post("/api/chat", headers={"Origin": ORIGIN}, json={"message": "hola"})
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "CHAT_UNAVAILABLE"
+
+
+def test_los_chats_demo_no_cambiaron_de_contrato(app, database):
+    http = client(app)
+
+    shop = http.get(
+        "/api/chat/demo", headers={"Origin": ORIGIN}, params={"view": "top-sellers"}
+    )
+    assert shop.status_code == 200
+    assert shop.json()["kind"] == "shop-top-sellers"
+
+    login = http.post(
+        "/api/admin/session",
+        headers={"Origin": ORIGIN},
+        json={"email": database["email"], "password": database["password"]},
+    )
+    assert login.status_code == 200
+
+    admin = http.get(
+        "/api/admin/chat/demo", headers={"Origin": ORIGIN}, params={"view": "low-stock"}
+    )
+    assert admin.status_code == 200
+    assert admin.json()["kind"] == "low-stock"
