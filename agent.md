@@ -237,10 +237,11 @@ CHAT_RATE_WINDOW=60
 ### Fase 3 — RAG conversacional ✅
 
 - `POST /api/chat` (`app/api/routes/rag.py`) con rate limit, validación Pydantic y flujo en `app/services/rag.py`.
-- Prompt de sistema en español con prohibición explícita de inventar precios, stock, características o políticas; contexto con precio y stock actuales leídos de PostgreSQL.
+- Prompt de sistema en español con prohibición explícita de inventar precios, stock, características o políticas; contexto con precio y stock actuales leídos de PostgreSQL. Primera regla de alcance: solo consultas de tienda; las peticiones ajenas (código, tareas, información general) se rechazan con «Solo puedo ayudarte con productos de Nodo Tecnología…», mientras que saludos y cortesía se responden con naturalidad.
+- Red de seguridad determinista (`MIN_RELEVANCE_SCORE = 0.33` en `app/services/rag.py`): si el mejor score de recuperación queda por debajo del umbral (medido: ajenas 0.22–0.31, saludos 0.35–0.39, catálogo 0.36–0.59), se devuelve la frase de rechazo fija sin invocar al LLM. qwen3:1.7b no siempre obedece el prompt con peticiones directas, por eso el corte es por similitud.
 - Respuesta `{reply, products[]}` con los productos citados.
 
-**Criterio de aceptación:** el chatbot contesta preguntas reales sobre el catálogo y reconoce cuando la información es insuficiente.
+**Criterio de aceptación:** el chatbot contesta preguntas reales sobre el catálogo, reconoce cuando la información es insuficiente y no cumple peticiones ajenas a la tienda.
 
 ### Fase 4 — Integración en React ✅
 

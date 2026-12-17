@@ -59,6 +59,7 @@ El chat de atención al cliente de la tienda es un asistente con recuperación a
 - **Recuperación híbrida**: similitud de coseno con pgvector sobre los embeddings de `bge-m3` (índice HNSW en `product_embeddings`) más filtros SQL extraídos del mensaje en español: precio máximo/mínimo («menos de S/ 2500»), categoría (tolerante a singular/plural), SKU exacto y disponibilidad. Si un filtro no deja candidatos, se repite la búsqueda sin filtro.
 - **Precios y stock siempre actuales**: el documento indexado no incluye precio ni existencias; se leen de PostgreSQL en cada consulta para no responder con datos obsoletos.
 - **Historial en el cliente**: el frontend envía los últimos 5 turnos; el servidor los recorta y acorta (500 caracteres por mensaje) antes de armar el prompt. No se guarda nada en la base.
+- **Respuestas acotadas a la tienda**: el prompt de sistema exige tratar solo productos, precios, existencias y características, y ante peticiones ajenas (código, tareas, información general…) responder «Solo puedo ayudarte con productos de Nodo Tecnología…». Como red de seguridad, si el mejor candidato recupera un score de similitud inferior a `0.33`, la API devuelve esa frase fija **sin llamar al LLM** (los saludos puntúan por encima y siguen su curso natural).
 - **Límite de uso**: 20 mensajes por minuto por cliente (`CHAT_RATE_LIMIT`); si Ollama no responde, la API devuelve `503 CHAT_UNAVAILABLE` sin romper la interfaz.
 - El asistente del panel (`/admin/chat/demo`) conserva sus vistas guionizadas sobre ventas simuladas.
 
@@ -113,7 +114,7 @@ npm test
 npm run build
 ```
 
-La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa, límite de intentos de acceso, métricas de los chats y el flujo RAG (extracción de filtros, límite de historial, recuperación con pgvector y `POST /api/chat`). Los tests de integración con Ollama se omiten automáticamente si el servicio no responde.
+La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y comprueba filtros, sesiones, escrituras con origen válido, cambios de precio y stock en el carrito, gestión administrativa, límite de intentos de acceso, métricas de los chats y el flujo RAG (extracción de filtros, límite de historial, recuperación con pgvector, alcance de las respuestas a la tienda y `POST /api/chat`). Los tests de integración con Ollama se omiten automáticamente si el servicio no responde.
 
 ## Migración de datos
 

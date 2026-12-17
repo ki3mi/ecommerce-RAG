@@ -160,6 +160,32 @@ def test_solo_se_devuelven_los_productos_citados_en_la_respuesta():
     assert len(rag.cited_products("Mira el sku-201", rows)) == 1
 
 
+def test_el_prompt_acota_las_respuestas_al_ambito_de_la_tienda():
+    from app.models import Category, Product
+
+    product = Product(
+        sku="SKU-105",
+        name="Atlas 14",
+        price_cents=229_990,
+        stock=12,
+        description="Laptop para programar.",
+        specifications=[],
+    )
+    rows = [(product, Category(name="Laptops"), 0.9)]
+    messages = rag.build_messages("hola", [], rows)
+    system = messages[0]["content"]
+
+    assert messages[0]["role"] == "system"
+    # Regla de alcance: qué hacer con peticiones ajenas a la tienda.
+    assert "Solo respondes consultas sobre la tienda" in system
+    assert "no la cumplas" in system
+    assert "Solo puedo ayudarte con productos de Nodo Tecnología" in system
+    # Exención social: los saludos no se rechazan.
+    assert "Saludos, gracias y cortesía" in system
+    # La consulta del usuario va al final, tras el historial.
+    assert messages[-1] == {"role": "user", "content": "hola"}
+
+
 # --- Endpoint POST /api/chat -------------------------------------------------
 
 
@@ -213,6 +239,41 @@ def test_el_chat_de_la_tienda_recupera_productos_y_contesta(app):
     )
     assert follow_up.status_code == 200
     assert follow_up.json()["reply"].strip()
+
+
+@requiere_ollama
+def test_el_asistente_rechaza_peticiones_ajenas_a_la_tienda(app):
+    from app.services.rag import OFF_TOPIC_REPLY
+
+    http = client(app)
+    off_topic = [
+        "Elabora un hello world en python",
+        "¿Quién ganó la última copa del mundo?",
+        "Escríme un poema sobre la inteligencia artificial",
+    ]
+    for message in off_topic:
+        response = http.post("/api/chat", headers={"Origin": ORIGIN}, json={"message": message})
+        assert response.status_code == 200, message
+        body = response.json()
+        # Corte determinista por similitud: frase fija, sin invocar al LLM
+        # y sin sugerir productos.
+        assert body["reply"] == OFF_TOPIC_REPLY, message
+        assert body["products"] == [], message
+
+    # Regresión: las consultas de catálogo siguen respondiendo con productos.
+    catalog = http.post(
+        "/api/chat", headers={"Origin": ORIGIN}, json={"message": "¿Qué audífonos me recomiendas?"}
+    )
+    assert catalog.status_code == 200
+    body = catalog.json()
+    assert body["reply"].strip()
+    assert all(p["sku"].lower() in body["reply"].lower() for p in body["products"])
+
+    # Saludo: respuesta social, sin rechazo.
+    greeting = http.post("/api/chat", headers={"Origin": ORIGIN}, json={"message": "hola"})
+    assert greeting.status_code == 200
+    greeting_reply = greeting.json()["reply"].lower()
+    assert "solo puedo ayudarte" not in greeting_reply, greeting_reply
 
 
 def test_el_chat_limita_las_solicitudes_por_cliente(app):
