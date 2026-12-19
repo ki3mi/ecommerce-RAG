@@ -55,8 +55,13 @@ async def search_products(
     *,
     filters: ProductFilters | None,
     top_k: int,
+    exclude_skus: set[str] | None = None,
 ) -> list[tuple[Product, Category, float]]:
-    """Ordena por distancia de coseno (1 - similitud) los productos publicados."""
+    """Ordena por distancia de coseno (1 - similitud) los productos publicados.
+
+    `exclude_skus` omite los productos ya mostrados en la conversación para
+    que un FOLLOW_UP que pide alternativas no repita los mismos.
+    """
     query = literal(query_vector, Vector(EMBEDDING_DIMENSIONS))
     distance = func.cosine_distance(ProductEmbedding.embedding, query)
     base = (
@@ -66,6 +71,8 @@ async def search_products(
         .join(Category, Category.id == Product.category_id)
         .where(Product.status == "published")
     )
+    if exclude_skus:
+        base = base.where(Product.sku.notin_(exclude_skus))
     statement = _apply_filters(base, filters).order_by(distance, Product.id.asc()).limit(top_k)
     return list((await session.execute(statement)).all())
 
@@ -87,4 +94,29 @@ async def list_categories(session: AsyncSession) -> list[tuple[int, str, str]]:
     return [(row.id, row.name, row.slug) for row in rows]
 
 
-__all__ = ["ProductFilters", "find_published_by_sku", "list_categories", "search_products"]
+async def list_published_names(session: AsyncSession) -> list[str]:
+    """Nombres de productos publicados: vocabulario del catálogo para el chat."""
+    rows = (await session.execute(select(Product.name).where(Product.status == "published"))).all()
+    return [row[0] for row in rows]
+
+
+async def list_products_by_skus(
+    session: AsyncSession, skus: set[str]
+) -> list[tuple[str, str]]:
+    """(sku, nombre) de los productos citados; permite reconocer «la Atlas»."""
+    if not skus:
+        return []
+    rows = (
+        await session.execute(select(Product.sku, Product.name).where(Product.sku.in_(skus)))
+    ).all()
+    return [(row.sku, row.name) for row in rows]
+
+
+__all__ = [
+    "ProductFilters",
+    "find_published_by_sku",
+    "list_categories",
+    "list_products_by_skus",
+    "list_published_names",
+    "search_products",
+]

@@ -28,6 +28,7 @@ Tienda de demostración en español con precios en soles. Incluye portada, catá
 **Chat RAG**
 
 - Asistente de la tienda con recuperación aumentada en español y tarjetas de productos citados enlazadas a la ficha.
+- Estado conversacional derivado del historial: clasifica cada mensaje (tema nuevo, seguimiento o detalle), fusiona los filtros por campo («quita el precio» incluido) y excluye los productos ya citados cuando se piden alternativas.
 - Widget con estados de carga y error, botón de reintento, cierre con `Escape`, cancelación de la petición al desmontar y reinicio total de la conversación con «Cerrar chat».
 - Mini-intérprete de Markdown que nunca inyecta HTML: el contenido se renderiza sin `dangerouslySetInnerHTML`.
 
@@ -36,7 +37,7 @@ Tienda de demostración en español con precios en soles. Incluye portada, catá
 - `Origin` obligatorio en las escrituras (`403 ORIGIN_REJECTED`), cuerpos limitados a 32 KB (`413 PAYLOAD_TOO_LARGE`) y cabeceras de seguridad en todas las respuestas: CSP, `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy, COOP/CORP, `X-Permitted-Cross-Domain-Policies` y HSTS cuando hay cookies seguras.
 - Errores uniformes `{error:{code,message}}`, `Cache-Control: no-store` bajo `/api` y documentación OpenAPI en `/docs` y `/openapi.json`.
 - Accesibilidad: skip-links, roles ARIA, gestión de foco, `aria-live` en el chat y respeto a `prefers-reduced-motion`; diseño responsivo en 1100/850/650/390 px.
-- Suite pytest de 20 pruebas (8 de API y 12 de RAG) más `npm run build` con typecheck de TypeScript.
+- Suite pytest de 47 pruebas (8 de API y 39 de RAG) más `npm run build` con typecheck de TypeScript.
 
 ## Estructura
 
@@ -129,15 +130,26 @@ Consulta  ·  POST /api/chat
      ▼
   Historial: últimos 5 turnos · 500 caracteres por mensaje
      ▼
-  parse_filters (español): precio · categoría · SKU · disponibilidad
-    + último turno previo del usuario (para seguir la conversación)
+  Estado derivado del historial (sin persistencia):
+    filtros vigentes · SKU ya citados · tema activo
      ▼
-  bge-m3 → embedding de la consulta
+  Clasificador de intención (reglas, 0 ms):
+    NEW_QUERY · FOLLOW_UP · DETAIL_QUERY
      ▼
-  pgvector: coseno + filtros SQL (solo publicados) → top 5
+  Texto de búsqueda: solo el mensaje (tema nuevo o detalle)
+    o mensaje + turno previo (seguimiento)
+  Filtros: merge por campo — el mensaje gana, lo no mencionado
+    se conserva y lo borrado («quita el precio») se elimina
+  Exclusión: si pide alternativas, se omiten los SKU ya citados
      ▼
-  ¿hay candidatos? ──no──► SKU exacto publicado ──► búsqueda sin filtros
+  bge-m3 → embedding de la consulta (una sola llamada, sin LLM extra)
      ▼
+  pgvector: coseno + filtros SQL (solo publicados) − citados → top 5
+     ▼
+  ¿vacío con exclusión? ──sí──► «ya te mostré todas las opciones…» (sin LLM)
+     ▼ no
+  ¿vacío con filtros? ──sí──► SKU exacto publicado ──► búsqueda sin filtros
+     ▼ no
   score ≥ 0.33 ? ──no──► frase fija de rechazo (sin llamar al LLM)
      ▼ sí
   Prompt con precio y stock ACTUALES de PostgreSQL
@@ -150,8 +162,8 @@ Consulta  ·  POST /api/chat
 | Componente | Responsabilidad |
 |---|---|
 | React (`apps/web/src/chat.tsx`) | Envía el mensaje real y los últimos 5 turnos, renderiza la respuesta y las tarjetas de productos citados. |
-| FastAPI (`routes/rag.py`, `services/rag.py`) | Validación, límite de tasa, recorte de historial, extracción de filtros, construcción del prompt y citación de productos. |
-| `repositories/retrieval.py` | Recuperación vectorial con pgvector y filtros SQL parametrizados, con respaldos por SKU exacto y sin filtros. |
+| FastAPI (`routes/rag.py`, `services/rag.py`) | Validación, límite de tasa, recorte de historial, estado conversacional derivado, clasificación de intención, extracción y merge de filtros, construcción del prompt y citación de productos. |
+| `repositories/retrieval.py` | Recuperación vectorial con pgvector y filtros SQL parametrizados (con exclusión de SKU ya citados), con respaldos por SKU exacto y sin filtros. |
 | PostgreSQL + pgvector | Catálogo oficial e índice vectorial `product_embeddings` (HNSW, coseno). |
 | Ollama (`bge-m3`) | Embeddings de 1024 dimensiones para documentos y consultas, con el mismo modelo en ambos casos. |
 | Ollama (`qwen3:1.7b`) | Redacción de la respuesta acotada a la tienda, con prohibición explícita de inventar precios, stock o políticas. |
@@ -159,6 +171,8 @@ Consulta  ·  POST /api/chat
 Puntos clave:
 
 - **Recuperación híbrida**: la similitud de coseno localiza candidatos y los filtros SQL (precio, categoría, SKU, disponibilidad) aplican condiciones exactas; si un filtro no deja candidatos, se reintenta primero por SKU exacto y después sin filtros.
+- **Estado conversacional derivado**: en cada petición se reconstruye desde el historial (sin persistencia) el estado con los filtros vigentes, los SKU citados y el tema activo. Un clasificador de intención con reglas deterministas (0 ms, sin LLM) decide si el mensaje es un tema nuevo (`NEW_QUERY`: solo mensaje y filtros propios), un seguimiento (`FOLLOW_UP`: se concatena el turno previo y los filtros se fusionan por campo) o el detalle de un producto mostrado (`DETAIL_QUERY`: siempre accesible, sin exclusión).
+- **Sin repetir productos**: cuando el usuario pide alternativas («otros?», «más baratos»), los SKU ya citados se excluyen de la búsqueda SQL; si no queda ningún candidato, se responde «ya te mostré todas las opciones…» en vez de volver a mostrar los mismos.
 - **Datos siempre vigentes**: el índice no almacena precio ni existencias; el prompt los lee de PostgreSQL en cada consulta.
 - **Red de seguridad**: con un score por debajo de `0.33` se devuelve la frase de rechazo sin invocar al LLM; por encima, el prompt exige responder solo sobre productos de Nodo Tecnología.
 - **Historial solo en cliente**: el navegador envía los últimos 5 turnos y el servidor los recorta; no se persiste nada en la base.
@@ -210,7 +224,7 @@ El chat de atención al cliente de la tienda es un asistente con recuperación a
 
 - **Endpoint** `POST /api/chat` con `{message, history?}`. Responde `{reply, products[]}` con un texto generado por `qwen3:1.7b` (Markdown básico: negrita, cursiva, código y listas) y **solo los productos citados por el asistente en su respuesta** (identificados por SKU, máximo 5), presentados como tarjetas enlazadas a la ficha.
 - **Recuperación híbrida**: similitud de coseno con pgvector sobre los embeddings de `bge-m3` (índice HNSW en `product_embeddings`) más filtros SQL extraídos del mensaje en español: precio máximo/mínimo («menos de S/ 2500», con números en formato `2.500,50`), categoría (tolerante a singular/plural y acentos), SKU exacto y disponibilidad. Si un filtro no deja candidatos, se busca primero por SKU publicado y, en su defecto, se repite la búsqueda sin filtro.
-- **Consultas de seguimiento**: el último turno previo del usuario se concatena al mensaje actual para resolver preguntas como «¿y cuál tiene más stock?».
+- **Consultas de seguimiento con intención**: un clasificador de reglas (sin LLM) decide en cada mensaje si es un tema nuevo («y una laptop…»: se busca solo con el mensaje y se descartan los filtros viejos), un seguimiento («¿y cuál tiene más stock?»: se concatena el turno previo) o el detalle de un producto mostrado («háblame de la Laptop Atlas»). Los filtros se fusionan por campo —el mensaje actual gana, lo no mencionado se conserva y se pueden borrar explícitamente («quita el precio»)— y, si el usuario pide alternativas («otros?», «más baratos»), los SKU ya citados se excluyen de la recuperación para no repetir productos.
 - **Precios y stock siempre actuales**: el documento indexado no incluye precio ni existencias; se leen de PostgreSQL en cada consulta para no responder con datos obsoletos.
 - **Historial en el cliente**: el frontend envía los últimos 5 turnos; el servidor los recorta y acorta (500 caracteres por mensaje) antes de armar el prompt. No se guarda nada en la base.
 - **Respuestas acotadas a la tienda**: el prompt de sistema exige tratar solo productos, precios, existencias y características, y ante peticiones ajenas (código, tareas, información general…) responder «Solo puedo ayudarte con productos de Nodo Tecnología…». Como red de seguridad, si el mejor candidato recupera un score de similitud inferior a `0.33`, la API devuelve esa frase fija **sin llamar al LLM** (los saludos puntúan por encima y siguen su curso natural).
@@ -305,10 +319,10 @@ npm test
 npm run build
 ```
 
-La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y ejecuta 20 pruebas:
+La suite pytest (`apps/api/tests`) crea la base `rag_store_test`, aplica las migraciones de Alembic, siembra el catálogo y ejecuta 47 pruebas:
 
 - **8 de API** (`test_api.py`): filtros del catálogo, origen obligatorio y sesión administrativa, carrito y dashboard, CRUD de productos y categorías, límite de intentos de acceso, métricas de los chats demo y contratos con datos vacíos.
-- **12 de RAG** (`test_rag.py`): extracción de filtros y formato español de precios, límite de historial, recuperación con pgvector, citación por SKU, alcance de las respuestas a la tienda, contrato de `POST /api/chat`, rechazo de peticiones ajenas, rate limit y `503` con Ollama caído.
+- **39 de RAG** (`test_rag.py`): extracción de filtros y formato español de precios, límite de historial, estado conversacional (clasificación de intención, merge y borrado de filtros, citas de SKU) con una batería parametrizada de 15 conversaciones, recuperación con pgvector y exclusión de mostrados, citación por SKU, alcance de las respuestas a la tienda, contrato de `POST /api/chat`, alternativas y detalle de productos ya mostrados, rechazo de peticiones ajenas, rate limit y `503` con Ollama caído.
 
 Los tests de integración con Ollama real se saltan automáticamente si el servicio no responde.
 

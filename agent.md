@@ -110,14 +110,16 @@ No indexar datos personales de clientes, tokens, contraseñas ni información qu
 
 1. Recibir el mensaje desde React por `POST /api/chat`.
 2. Validar longitud, formato, tasa de solicitudes y contexto de sesión.
-3. Identificar si la consulta requiere búsqueda semántica, filtros estructurados, información documental o una combinación.
-4. Convertir la parte semántica de la consulta a embedding, solo cuando corresponda.
-5. Recuperar candidatos del índice vectorial (si existe) y aplicar filtros de negocio.
-6. Obtener productos y atributos **actuales** desde PostgreSQL mediante consultas parametrizadas.
-7. Construir un contexto RAG acotado con los resultados confiables y el mensaje del cliente.
-8. Invocar el LLM (Ollama `qwen3:1.7b`) indicando que no invente precios, stock, políticas, promociones ni características.
-9. Devolver una respuesta estructurada, idealmente con identificadores de productos citados para renderizarlos desde el frontend.
-10. Ante ausencia de resultados o problemas del proveedor, ofrecer una respuesta de respaldo explícita, sin afirmar datos no verificados.
+3. Recortar el historial (últimos 5 turnos, 500 caracteres por mensaje) y reconstruir el estado conversacional a partir de él —sin persistencia—: filtros vigentes (merge por campo con tri-estado: valor, heredar, borrar), SKU ya citados por el asistente y tema activo.
+4. Clasificar la intención del mensaje con reglas deterministas (0 ms, sin LLM): `NEW_QUERY` (tema nuevo), `FOLLOW_UP` (continuidad) o `DETAIL_QUERY` (detalle de un producto mostrado).
+5. Decidir la consulta de recuperación según la intención: texto de búsqueda (solo el mensaje en temas nuevos y detalles referenciados; mensaje + turno previo en seguimientos), filtros (solo los del mensaje en `NEW_QUERY`; merge por campo en el resto) y exclusión de los SKU ya citados cuando el usuario pide alternativas («otros?», «más baratos»); en `DETAIL_QUERY` nunca se excluye.
+6. Convertir el texto de consulta a embedding (una sola llamada a `bge-m3`).
+7. Recuperar candidatos del índice vectorial y aplicar filtros de negocio; si la exclusión no deja candidatos, responder «ya te mostré todas las opciones…» sin invocar al LLM; si no hay exclusión, respaldos por SKU exacto y después sin filtros.
+8. Obtener productos y atributos **actuales** desde PostgreSQL mediante consultas parametrizadas.
+9. Construir un contexto RAG acotado con los resultados confiables y el mensaje del cliente.
+10. Invocar el LLM (Ollama `qwen3:1.7b`) indicando que no invente precios, stock, políticas, promociones ni características.
+11. Devolver una respuesta estructurada, idealmente con identificadores de productos citados para renderizarlos desde el frontend.
+12. Ante ausencia de resultados o problemas del proveedor, ofrecer una respuesta de respaldo explícita, sin afirmar datos no verificados.
 
 ### Contrato HTTP implementado
 
@@ -240,6 +242,7 @@ CHAT_RATE_WINDOW=60
 - Prompt de sistema en español con prohibición explícita de inventar precios, stock, características o políticas; contexto con precio y stock actuales leídos de PostgreSQL. Primera regla de alcance: solo consultas de tienda; las peticiones ajenas (código, tareas, información general) se rechazan con «Solo puedo ayudarte con productos de Nodo Tecnología…», mientras que saludos y cortesía se responden con naturalidad.
 - Red de seguridad determinista (`MIN_RELEVANCE_SCORE = 0.33` en `app/services/rag.py`): si el mejor score de recuperación queda por debajo del umbral (medido: ajenas 0.22–0.31, saludos 0.35–0.39, catálogo 0.36–0.59), se devuelve la frase de rechazo fija sin invocar al LLM. qwen3:1.7b no siempre obedece el prompt con peticiones directas, por eso el corte es por similitud.
 - Respuesta `{reply, products[]}` con los productos citados.
+- Estado conversacional derivado en cada petición (sin persistencia): `derive_state` reconstruye filtros, SKU citados y tema activo desde el historial; `classify_intent` asigna `NEW_QUERY` / `FOLLOW_UP` / `DETAIL_QUERY` con reglas puras (patrones de cambio, alternativas y detalle; cambio de categoría y término de catálogo con determinante); `plan_search` decide texto de búsqueda, merge de filtros por campo (con borrado explícito tipo «quita el precio») y exclusión de mostrados, con respuesta dedicada «ya te mostré todas las opciones…» cuando no queda alternativa.
 
 **Criterio de aceptación:** el chatbot contesta preguntas reales sobre el catálogo, reconoce cuando la información es insuficiente y no cumple peticiones ajenas a la tienda.
 
@@ -270,6 +273,9 @@ CHAT_RATE_WINDOW=60
 - Solicitud de datos de pedido de otro cliente: acceso denegado.
 - Error de OpenRouter o límite 429: manejo controlado sin caída de la interfaz.
 - Entrada hostil con instrucciones incrustadas: el chatbot no debe obedecerlas.
+- Cambio de tema: «¿Tienen audífonos menos de S/ 30?» → «y una laptop para programar» busca solo la laptop, sin el precio viejo.
+- Alternativas: tras citar SKU-105, «¿otros?» no vuelve a mostrarlo; si no queda nada, responde «ya te mostré todas las opciones…».
+- Detalle: «háblame más de la Laptop Atlas» recupera el producto ya mostrado (la exclusión no aplica).
 
 ## 12. Información pendiente antes de consolidar decisiones
 
